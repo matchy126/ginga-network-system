@@ -1,0 +1,16 @@
+{
+  "site": "space-b.ginga",
+  "area_id": "area2.afxl",
+  "bounds": [[100, 0, 0], [200, 20, 100]],
+  "objects": [
+    { "id": "b_tree01", "pos": [120, 0, 40], "radius": 3, "color": "#2f6b8f", "kind": "tree" },
+    { "id": "b_tower01", "pos": [170, 0, 60], "radius": 5, "color": "#8f6fae", "kind": "tower" },
+    { "id": "b_rock01", "pos": [140, 0, 80], "radius": 3, "color": "#6b6f76", "kind": "rock" }
+  ],
+  "neighbors": [
+    { "area": "ginga://space-a.ginga/area.afxl", "edge": "west" }
+  ],
+  "spawns": {
+    "gate_west": { "pos": [106, 0, 50], "fallback_pos": [120, 0, 50] }
+  }
+}

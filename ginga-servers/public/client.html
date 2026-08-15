@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>Ginga Client — Live Border Demo</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+  :root{
+    --ink:#0a0f14; --panel:#0d1b1f; --line:#1f3b3f;
+    --cyan:#5fd0c8; --amber:#e0a45a; --site-a:#3aa0c9; --site-b:#c96a9e;
+    --text:#d7e6e4; --dim:#7a938f; --danger:#d9724f;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--ink);
+    font-family:'JetBrains Mono','Courier New',monospace;color:var(--text);}
+  canvas{display:block;}
+  #hud{position:fixed;top:14px;left:14px;z-index:10;width:360px;pointer-events:none;}
+  .panel{background:rgba(10,20,22,0.85);border:1px solid var(--line);border-radius:2px;
+    padding:12px 14px;margin-bottom:8px;backdrop-filter:blur(3px); pointer-events:auto;}
+  .label{font-size:10px;letter-spacing:.14em;color:var(--dim);text-transform:uppercase;margin-bottom:4px;}
+  .address{font-size:13px;color:var(--cyan);word-break:break-all;line-height:1.5;}
+  .address.site-b{color:var(--site-b);}
+  .row{display:flex;justify-content:space-between;font-size:12px;margin-top:6px;}
+  .row span:last-child{color:var(--amber);}
+  .ok{color:var(--cyan)!important;}
+  .bad{color:var(--danger)!important;}
+  #log{height:150px;overflow-y:auto;font-size:11px;line-height:1.7;color:var(--dim);}
+  #log .entry{border-left:2px solid var(--line);padding-left:8px;margin-bottom:4px;}
+  #log .ok{border-left-color:var(--cyan);color:var(--text);}
+  #log .warn{border-left-color:var(--danger);color:#e8b3a0;}
+  #controls{position:fixed;bottom:14px;left:14px;z-index:10;font-size:11px;color:var(--dim);
+    background:rgba(10,20,22,0.7);border:1px solid var(--line);padding:10px 14px;border-radius:2px;}
+  #controls b{color:var(--text);}
+  #serverPanel{position:fixed;top:14px;right:14px;z-index:10;width:220px;
+    background:rgba(10,20,22,0.85);border:1px solid var(--line);padding:12px 14px;
+    border-radius:2px;font-size:11px;color:var(--dim);}
+  #serverPanel .srv{margin:6px 0;padding:6px;border:1px solid var(--line);}
+  #serverPanel .srv b{color:var(--text);}
+  #reverifyBtn{pointer-events:auto;margin-top:8px;width:100%;background:var(--panel);
+    border:1px solid var(--line);color:var(--cyan);font-family:inherit;font-size:11px;
+    letter-spacing:.05em;padding:7px;cursor:pointer;border-radius:2px;text-transform:uppercase;}
+  #reverifyBtn:hover{border-color:var(--cyan);}
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <div class="panel">
+    <div class="label">Address</div>
+    <div class="address" id="addrText">接続中...</div>
+    <div class="row"><span>Site</span><span id="siteText">-</span></div>
+    <div class="row"><span>Border → 隣接サイト</span><span id="borderText">確認中</span></div>
+    <div class="row"><span>最終検証</span><span id="borderTime">-</span></div>
+  </div>
+  <div class="panel">
+    <div class="label">Event Log（実サーバー通信）</div>
+    <div id="log"></div>
+  </div>
+</div>
+
+<div id="serverPanel">
+  <div class="label">Live Servers</div>
+  <div class="srv"><b>space-a.ginga</b><br>http://localhost:4001</div>
+  <div class="srv"><b>space-b.ginga</b><br>http://localhost:4002</div>
+  <button id="reverifyBtn">両サーバーへ Border 再検証を要求</button>
+</div>
+
+<div id="controls"><b>WASD / 矢印キー</b>で移動 — x=100 付近が Border です</div>
+
+<script>
+const SERVER_A = "http://localhost:4001";
+const SERVER_B = "http://localhost:4002";
+const BORDER_X = 100;
+
+const logEl = document.getElementById('log');
+function log(msg, cls=''){
+  const e = document.createElement('div');
+  e.className = 'entry ' + cls;
+  e.textContent = msg;
+  logEl.prepend(e);
+  while(logEl.children.length > 40) logEl.removeChild(logEl.lastChild);
+}
+
+let AFXL_A=null, AFXL_B=null;
+
+async function boot(){
+  log('space-a.ginga (http://localhost:4001) へ AFXL を要求...');
+  AFXL_A = await fetch(SERVER_A + '/afxl').then(r=>r.json());
+  log(`AFXL 取得完了: ${AFXL_A.site}/${AFXL_A.area_id}`, 'ok');
+
+  log('space-b.ginga (http://localhost:4002) へ AFXL を要求...');
+  AFXL_B = await fetch(SERVER_B + '/afxl').then(r=>r.json());
+  log(`AFXL 取得完了: ${AFXL_B.site}/${AFXL_B.area_id}`, 'ok');
+
+  await refreshBorderStatus();
+  initScene();
+}
+
+async function refreshBorderStatus(force=false){
+  const url = SERVER_A + '/border/status' + (force ? '?force=1' : '');
+  const status = await fetch(url).then(r=>r.json());
+  const borderText = document.getElementById('borderText');
+  const borderTime = document.getElementById('borderTime');
+  borderText.textContent = status.valid ? `検証済(${status.reason})` : `拒否(${status.reason})`;
+  borderText.className = status.valid ? 'ok' : 'bad';
+  borderTime.textContent = new Date(status.verifiedAt).toLocaleTimeString('ja-JP') +
+    ` (age ${Math.round(status.cacheAgeMs/1000)}s / TTL ${status.ttlMs/1000}s)`;
+  log(`Border検証結果 [space-a.ginga → ${status.neighbor}]: ${status.valid?'VALID':'REJECTED'} ` +
+      `(実HTTPリクエスト, ${status.latencyMs}ms)`, status.valid?'ok':'warn');
+  return status;
+}
+
+document.getElementById('reverifyBtn').addEventListener('click', async ()=>{
+  log('強制再検証を両サーバーへ要求 (?force=1)...');
+  await refreshBorderStatus(true);
+  const bStatus = await fetch(SERVER_B + '/border/status?force=1').then(r=>r.json());
+  log(`Border検証結果 [space-b.ginga → ${bStatus.neighbor}]: ${bStatus.valid?'VALID':'REJECTED'} ` +
+      `(実HTTPリクエスト, ${bStatus.latencyMs}ms)`, bStatus.valid?'ok':'warn');
+});
+
+// ---- Three.js ----
+let scene, camera, renderer, player, colliders=[];
+const PLAYER_RADIUS = 1.6;
+const keys = {};
+addEventListener('keydown', e=>keys[e.key.toLowerCase()]=true);
+addEventListener('keyup', e=>keys[e.key.toLowerCase()]=false);
+
+function makeGround(bounds, color){
+  const w = bounds[1][0]-bounds[0][0], d = bounds[1][2]-bounds[0][2];
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w,d), new THREE.MeshStandardMaterial({color, roughness:1}));
+  mesh.rotation.x = -Math.PI/2;
+  mesh.position.set(bounds[0][0]+w/2, 0, bounds[0][2]+d/2);
+  scene.add(mesh);
+  const grid = new THREE.GridHelper(Math.max(w,d), Math.max(w,d)/5, 0x223338, 0x172428);
+  grid.position.copy(mesh.position); grid.position.y = 0.02;
+  scene.add(grid);
+}
+
+function spawnObjects(afxl){
+  afxl.objects.forEach(o=>{
+    let mesh;
+    if(o.kind === "tree"){
+      const group = new THREE.Group();
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.5,0.7,3,8), new THREE.MeshStandardMaterial({color:0x4a3728}));
+      trunk.position.y = 1.5;
+      const leaves = new THREE.Mesh(new THREE.SphereGeometry(o.radius,10,10), new THREE.MeshStandardMaterial({color:o.color}));
+      leaves.position.y = 4;
+      group.add(trunk, leaves); mesh = group;
+    } else if(o.kind === "tower"){
+      mesh = new THREE.Mesh(new THREE.CylinderGeometry(o.radius*0.6,o.radius,16,8), new THREE.MeshStandardMaterial({color:o.color}));
+      mesh.position.y = 8;
+    } else {
+      mesh = new THREE.Mesh(new THREE.DodecahedronGeometry(o.radius), new THREE.MeshStandardMaterial({color:o.color, roughness:0.8}));
+      mesh.position.y = o.radius*0.6;
+    }
+    mesh.position.x = o.pos[0]; mesh.position.z = o.pos[2];
+    scene.add(mesh);
+    colliders.push({x:o.pos[0], z:o.pos[2], radius:o.radius});
+  });
+}
+
+function siteForX(x){ return x < BORDER_X ? AFXL_A.site : AFXL_B.site; }
+function areaForX(x){ return x < BORDER_X ? AFXL_A.area_id : AFXL_B.area_id; }
+let currentSite = null, lastAddrUpdate=0;
+
+function updateAddress(force=false){
+  const now = performance.now();
+  if(!force && now-lastAddrUpdate<400) return;
+  lastAddrUpdate = now;
+  const site = siteForX(player.position.x), area = areaForX(player.position.x);
+  const px = player.position.x.toFixed(1), pz = player.position.z.toFixed(1);
+  const addrText = document.getElementById('addrText');
+  addrText.innerHTML = `ginga://${site}/${area}?pos=${px},0,${pz}`;
+  addrText.className = 'address' + (site===AFXL_B.site ? ' site-b' : '');
+  document.getElementById('siteText').textContent = site;
+}
+
+function initScene(){
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a0f14);
+  scene.fog = new THREE.Fog(0x0a0f14, 60, 260);
+  camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.1, 1000);
+  renderer = new THREE.WebGLRenderer({antialias:true});
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+  document.body.appendChild(renderer.domElement);
+
+  scene.add(new THREE.AmbientLight(0x8899aa, 0.7));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+  sun.position.set(60,100,40); scene.add(sun);
+
+  makeGround(AFXL_A.bounds, 0x123042);
+  makeGround(AFXL_B.bounds, 0x3a1f34);
+
+  const borderPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(100,20),
+    new THREE.MeshBasicMaterial({color:0x5fd0c8, transparent:true, opacity:0.18, side:THREE.DoubleSide})
+  );
+  borderPlane.rotation.y = Math.PI/2;
+  borderPlane.position.set(BORDER_X, 10, 50);
+  scene.add(borderPlane);
+
+  spawnObjects(AFXL_A);
+  spawnObjects(AFXL_B);
+
+  player = new THREE.Mesh(
+    new THREE.SphereGeometry(1.6,20,20),
+    new THREE.MeshStandardMaterial({color:0xe8e8e8, emissive:0x223333, roughness:0.4})
+  );
+  player.position.set(10,1.6,50);
+  scene.add(player);
+
+  currentSite = siteForX(player.position.x);
+  updateAddress(true);
+
+  addEventListener('resize', ()=>{
+    camera.aspect = innerWidth/innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  animate();
+}
+
+const clock = new THREE.Clock();
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const speed = 28;
+  let mx=0, mz=0;
+  if(keys['w']||keys['arrowup']) mz -= 1;
+  if(keys['s']||keys['arrowdown']) mz += 1;
+  if(keys['a']||keys['arrowleft']) mx -= 1;
+  if(keys['d']||keys['arrowright']) mx += 1;
+  const len = Math.hypot(mx,mz);
+  if(len>0){ mx/=len; mz/=len; }
+
+  player.position.x = THREE.MathUtils.clamp(player.position.x + mx*speed*dt, 2, 198);
+  player.position.z = THREE.MathUtils.clamp(player.position.z + mz*speed*dt, 2, 98);
+
+  colliders.forEach(c=>{
+    const dx = player.position.x-c.x, dz = player.position.z-c.z;
+    const dist = Math.hypot(dx,dz);
+    const minDist = c.radius + PLAYER_RADIUS;
+    if(dist < minDist && dist > 0.0001){
+      const push = (minDist-dist);
+      player.position.x += (dx/dist)*push;
+      player.position.z += (dz/dist)*push;
+    }
+  });
+
+  const newSite = siteForX(player.position.x);
+  if(newSite !== currentSite){
+    currentSite = newSite;
+    log(`Border 通過: 現在 ${newSite}`, 'ok');
+  }
+  updateAddress();
+
+  const camTarget = new THREE.Vector3(player.position.x-22, player.position.y+22, player.position.z+22);
+  camera.position.lerp(camTarget, 1-Math.pow(0.001, dt));
+  camera.lookAt(player.position.x, player.position.y, player.position.z);
+
+  renderer.render(scene, camera);
+}
+
+boot().catch(err=>{
+  log('接続エラー: ' + err.message, 'warn');
+  document.getElementById('addrText').textContent = 'サーバーに接続できません';
+});
+
+// 15秒ごとにBorderステータスを自動更新表示（TTLの動きを見せる）
+setInterval(()=>{ if(AFXL_A) refreshBorderStatus(); }, 5000);
+</script>
+</body>
+</html>
